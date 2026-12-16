@@ -11,6 +11,7 @@ from ..engines.base import Base
 from ..engines.custom import CustomTranslate
 
 from .utils import log, sep, trim, dummy, traceback_error
+from .element import _NOTE_MARKER, notes_in_place
 from .config import get_config
 from .exception import (
     TranslationFailed, TranslationCanceled, RequestRejected)
@@ -173,6 +174,43 @@ class Translation:
             time.sleep(interval)
             return self.translate_text(row, text, retry, interval)
 
+    def _consume_translation(self, translation, stream=False):
+        if not isinstance(translation, GeneratorType):
+            return translation or ''
+        if not stream:
+            return ''.join(translation)
+        temp = ''
+        clear = True
+        for char in translation:
+            if clear:
+                self.streaming('')
+                clear = False
+            self.streaming(char)
+            temp += char
+        return temp
+
+    def _translate_note_segments(self, row, text):
+        """Translate the words on each side of a footnote, then put it back.
+
+        The engine never has to keep the marker. The number stays between
+        the same stretches of the sentence.
+        """
+        parts = _NOTE_MARKER.split(text)
+        pieces = []
+        for index, part in enumerate(parts):
+            if index % 2 == 1:
+                pieces.append('〖%s〗' % part)
+                continue
+            if part.strip() == '':
+                pieces.append(part)
+                continue
+            leading = part[:len(part) - len(part.lstrip())]
+            trailing = part[len(part.rstrip()):]
+            translated = self._consume_translation(
+                self.translate_text(row, part.strip()))
+            pieces.append(leading + translated.strip() + trailing)
+        return ''.join(pieces)
+
     def translate_paragraph(self, paragraph):
         if self.cancel_request():
             raise TranslationCanceled(_('Translation canceled.'))
@@ -182,22 +220,17 @@ class Translation:
         self.streaming('')
         self.streaming(_('Translating...'))
         text = self.glossary.replace(paragraph.original)
-        translation = self.translate_text(paragraph.row, text)
-        # Process streaming text
-        if isinstance(translation, GeneratorType):
-            if self.total == 1:
-                # Only for a single translation.
-                temp = ''
-                clear = True
-                for char in translation:
-                    if clear:
-                        self.streaming('')
-                        clear = False
-                    self.streaming(char)
-                    temp += char
-            else:
-                temp = ''.join([char for char in translation])
-            translation = temp
+        translation = self._consume_translation(
+            self.translate_text(paragraph.row, text), stream=self.total == 1)
+        if not notes_in_place(text, translation):
+            try:
+                translation = self._translate_note_segments(paragraph.row, text)
+            except TranslationCanceled:
+                raise
+            except Exception:
+                log.warning(
+                    'Could not place a footnote by translating the sentence '
+                    'in parts. The first translation was kept.')
         translation = self.glossary.restore(translation)
         paragraph.translation = translation.strip()
         # Apply aligment checking and processing.

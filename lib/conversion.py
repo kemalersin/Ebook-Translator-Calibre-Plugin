@@ -51,6 +51,22 @@ class PrepareStream:
         pass
 
 
+def _keep_original_font_size(plumber):
+    """Leave the publisher's font sizes alone.
+
+    Calibre otherwise rewrites a size such as small up to the reader's
+    normal size, so the translation looks larger than the book it came from.
+    run() builds the options itself, which would drop a flag set earlier.
+    """
+    setup_options = plumber.setup_options
+
+    def setup():
+        setup_options()
+        plumber.opts.disable_font_rescaling = True
+
+    plumber.setup_options = setup
+
+
 def convert_book(
         input_path, output_path, translation, element_handler, cache,
         debug_info, encoding, notification) -> None:
@@ -73,7 +89,9 @@ def convert_book(
         elements.extend(get_page_elements(oeb.manifest.items))
         original_group = element_handler.prepare_original(elements)
         cache.save(original_group)
-        if any('⟦' in (item[3] or '') for item in original_group):
+        if any(
+                '⟦' in (item[3] or '') or '〖' in (item[3] or '')
+                for item in original_group):
             translation.translator.set_prompt_extension(
                 pdf_prompt_extension())
 
@@ -91,6 +109,7 @@ def convert_book(
         _convert(oeb, output_path, input_plugin, opts, log)
 
     plumber.output_plugin.convert = MethodType(convert, plumber.output_plugin)
+    _keep_original_font_size(plumber)
     plumber.run()
 
 

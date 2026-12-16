@@ -2234,7 +2234,8 @@ def pdf_prompt_extension():
         'Some words are wrapped in inline markers such as ⟦1⟧ and ⟦/1⟧. '
         'They only record formatting. Translate the words between them. '
         'Keep every marker exactly as it is, immediately beside the same '
-        'words. Do not translate, drop, renumber or reorder the markers.'
+        'words. Do not translate, drop, renumber or reorder the markers. '
+        'A marker such as 〖0〗 is a footnote. Keep it exactly where it is.'
     )
 
 

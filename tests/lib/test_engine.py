@@ -500,6 +500,11 @@ class TestGoogleFreeTranslateNew(unittest.TestCase):
             ['a' * 10 + '{{id_00000}}', 'b' * 10],
             [chunk for chunk, _ in chunks])
 
+    def test_split_text_keeps_footnote_markers(self):
+        text = 'a' * 8 + '〖0〗' + 'b' * 8
+        chunks = self.assertChunks(text, 20)
+        self.assertTrue(any('〖0〗' in chunk for chunk, _delimiter in chunks))
+
     def test_split_text_keeps_style_markers(self):
         text = 'a' * 8 + '⟦12⟧' + 'b' * 8
         chunks = self.assertChunks(text, 20)

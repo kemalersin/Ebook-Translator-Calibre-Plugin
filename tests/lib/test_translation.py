@@ -303,6 +303,42 @@ class TestTranslation(unittest.TestCase):
 
         self.assertEqual('你好呀世界', self.paragraph.translation)
 
+    def test_moved_footnote_is_translated_in_parts(self):
+        self.translation.total = 2
+        self.glossary.replace.side_effect = lambda text: text
+        self.glossary.restore.side_effect = lambda text: text
+        self.paragraph.translation = ''
+        self.paragraph.original = 'before〖0〗 after.'
+        self.paragraph.row = 3
+
+        def translate(row, text, retry=0, interval=0):
+            if '〖' in text:
+                return 'sona yığıldı〖0〗'
+            return text.upper()
+
+        self.translation.translate_text = translate
+        self.translation.translate_paragraph(self.paragraph)
+
+        self.assertEqual('BEFORE〖0〗 AFTER.', self.paragraph.translation)
+
+    def test_kept_footnote_marker_is_not_translated_again(self):
+        self.glossary.replace.side_effect = lambda text: text
+        self.glossary.restore.side_effect = lambda text: text
+        self.paragraph.translation = ''
+        self.paragraph.original = 'before〖0〗 after.'
+        self.paragraph.row = 3
+        calls = []
+
+        def translate(row, text, retry=0, interval=0):
+            calls.append(text)
+            return 'önce〖0〗 sonra.'
+
+        self.translation.translate_text = translate
+        self.translation.translate_paragraph(self.paragraph)
+
+        self.assertEqual(['before〖0〗 after.'], calls)
+        self.assertEqual('önce〖0〗 sonra.', self.paragraph.translation)
+
     def test_translate_paragraph_without_merge_enabled(self):
         self.translation.set_fresh(True)
         self.translator.merge_enabled = False

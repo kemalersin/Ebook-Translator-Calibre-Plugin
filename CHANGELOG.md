@@ -1,3 +1,12 @@
+## v2.4.15
+
+1. fix: A footnote stays beside the words it followed. The return link in front of the number is kept. A marker the engine moves is not glued to the end of the paragraph.
+2. fix: An unlinked note number stays where it was, instead of being written again at the end of the paragraph. A note is not joined to the following word.
+3. fix: A space that sits inside bold or italic stays between that run and the next word. A prefix with no space, such as un+answerable, stays joined.
+4. fix: The translated book keeps the publisher's font size. Calibre no longer rescales it up to the reader's normal size.
+
+---
+
 ## v2.4.14
 
 1. fix: A drop cap takes the first letter of the translated word. The original letter is joined back onto its word before translation, and the opening quotes stay in front.

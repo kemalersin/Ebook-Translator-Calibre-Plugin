@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import Callable
 from unittest.mock import patch, Mock
 
-from ...lib.conversion import ConversionWorker
+from ...lib.conversion import ConversionWorker, _keep_original_font_size
 from ...lib.ebook import Ebook
 
 
@@ -301,3 +301,19 @@ class TestConversionWorker(unittest.TestCase):
         arguments = self.worker.gui.proceed_question.mock_calls[0].kwargs
         self.assertEqual(True, arguments.get('log_is_file'))
         self.assertIs(self.icon, arguments.get('icon'))
+
+
+class TestFontSize(unittest.TestCase):
+    def test_font_rescaling_is_disabled_after_options_are_built(self):
+        class Options:
+            disable_font_rescaling = False
+
+        class Plumber:
+            def setup_options(self):
+                self.opts = Options()
+
+        plumber = Plumber()
+        _keep_original_font_size(plumber)
+        plumber.setup_options()
+
+        self.assertTrue(plumber.opts.disable_font_rescaling)

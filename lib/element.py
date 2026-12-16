@@ -27,6 +27,31 @@ def get_name(element):
 # The same markers the PDF path uses. They contain no words, so an engine
 # has nothing to translate, and the spaces keep the words detachable.
 _LINK_MARKER = re.compile(r'⟦\s*(/)?\s*(\d+)\s*⟧')
+# A footnote marker has no letters, so an engine has nothing to translate.
+# It is not the formatting marker: a lost one is put back by translating
+# the text on either side, instead of being deleted.
+_NOTE_MARKER = re.compile(r'〖\s*(\d+)\s*〗')
+
+
+def notes_in_place(original, translation):
+    """True when every footnote marker still separates the same stretches.
+
+    A marker the engine moved to the end leaves an empty stretch where a
+    sentence used to be. That translation is not used.
+    """
+    if not isinstance(original, str) or '〖' not in original:
+        return True
+    source = _NOTE_MARKER.split(original)
+    result = _NOTE_MARKER.split(translation or '')
+    if len(source) != len(result):
+        return False
+    for index, part in enumerate(source):
+        if index % 2 == 1:
+            if part != result[index]:
+                return False
+        elif part.strip() and not result[index].strip():
+            return False
+    return True
 # Inline formatting whose words are translated and whose tag comes back.
 # sub, sup and code stay reserved instead: a note number or a code span is
 # kept verbatim.
@@ -57,7 +82,10 @@ class Element:
         self.remove_pattern = None
         self.reserve_pattern = None
         self.links = {}
+        self.spaced_before = set()
+        self.spaced_after = set()
         self.drop_cap = None
+        self.footnotes = []
 
     def _element_copy(self):
         return copy.deepcopy(self.element)
@@ -273,8 +301,11 @@ class PageElement(Element):
         # links and reserved elements have to belong to that extraction.
         # Keeping the previous reserves would append every footnote twice.
         self.links = {}
+        self.spaced_before = set()
+        self.spaced_after = set()
         self.reserve_elements = []
         self.drop_cap = None
+        self.footnotes = []
         element_copy = self._element_copy()
         if self.remove_pattern is not None:
             for noise in element_copy.xpath(
@@ -284,19 +315,147 @@ class PageElement(Element):
         if self.reserve_pattern is not None:
             elements = element_copy.xpath(self.reserve_pattern, namespaces=ns)
         elements = self._hoist_textless_links(element_copy, elements)
-        for eid, element in enumerate(elements):
+        kept = []
+        for element in elements:
+            if self._detach_footnote(element):
+                continue
+            kept.append(element)
+        for eid, element in enumerate(kept):
             replacement = self.placeholder[0].format(format(eid, '05'))
             if get_name(element) in ('sub', 'sup'):
                 parent = element.getparent()
                 if parent is not None and get_name(parent) == 'a' and \
                         parent.text is None and element.tail is None and \
                         len(parent.getchildren()) == 1:
-                    elements[eid] = element = parent
+                    element = parent
             self.reserve_elements.append(get_string(element, True))
             self._safe_remove(element, replacement)
         self._detach_drop_cap(element_copy)
         self._mark_runs(element_copy)
         return trim(''.join(element_copy.itertext()))
+
+    def _return_target(self, link):
+        """The empty anchor a footnote uses to jump back, if it sits in front."""
+        target = link.getprevious()
+        if target is None or not isinstance(getattr(target, 'tag', None), str):
+            return None
+        if get_name(target) != 'a' or not target.get('id') or target.get('href'):
+            return None
+        if list(target) or (target.text and target.text.strip()):
+            return None
+        if target.tail and target.tail.strip():
+            return None
+        return target
+
+    def _note_number(self, element):
+        """A superscript that is only a note number, such as 12 or [12]."""
+        text = ''.join(element.itertext()).strip()
+        return re.fullmatch(r'\[?\d{1,3}\]?', text) is not None
+
+    def _stuck_to_token(self, element):
+        """True when the element continues a token, like the 2 in m<sup>2</sup>.
+
+        A note number follows punctuation or a space. An exponent or a
+        fraction numerator sits against a letter or a digit.
+        """
+        previous = element.getprevious()
+        if previous is not None:
+            tail = previous.tail
+            if tail:
+                return tail[-1].isalnum()
+            visible = ''.join(previous.itertext())
+            return bool(visible) and visible[-1].isalnum()
+        parent = element.getparent()
+        text = parent.text if parent is not None and parent.text else ''
+        return bool(text) and text[-1].isalnum()
+
+    def _separate_next_word(self, element):
+        """Keep the note number from joining the next word.
+
+        Some books omit the space after a note. The number is not part of
+        that word.
+        """
+        tail = element.tail
+        if tail:
+            if tail[0].isalpha():
+                element.tail = ' ' + tail
+            return
+        sibling = element.getnext()
+        if sibling is None or not isinstance(
+                getattr(sibling, 'tag', None), str):
+            return
+        if sibling.text and sibling.text[0].isalpha():
+            sibling.text = ' ' + sibling.text
+
+    def _detach_footnote(self, element):
+        """Replace a note number with a marker and remember its markup.
+
+        A linked note keeps its jump-back anchor. A bare number that is not
+        an exponent is kept the same way, so a lost placeholder is not
+        written at the end of the paragraph. The words on either side stay
+        one sentence.
+        """
+        if get_name(element) not in ('sub', 'sup'):
+            return False
+        link = element.getparent()
+        linked = link is not None and get_name(link) == 'a' \
+            and link.get('href') \
+            and not (link.text and link.text.strip()) \
+            and not (element.tail and element.tail.strip()) \
+            and len(link.getchildren()) == 1
+        if linked:
+            target = self._return_target(link)
+            html = ''
+            if target is not None and self.position in (None, 'only'):
+                html += get_string(target, True)
+            html += get_string(link, True)
+            if target is not None:
+                self._safe_remove(target)
+            self._separate_next_word(link)
+            self.footnotes.append(html)
+            self._safe_remove(link, '〖%d〗' % (len(self.footnotes) - 1))
+            return True
+        # A number inside some other link stays with that link. Only a bare
+        # note, the one with no anchor at all, is lifted out on its own.
+        if link is not None and get_name(link) == 'a':
+            return False
+        if not self._note_number(element) or self._stuck_to_token(element):
+            return False
+        self._separate_next_word(element)
+        self.footnotes.append(get_string(element, True))
+        self._safe_remove(element, '〖%d〗' % (len(self.footnotes) - 1))
+        return True
+
+    def _restore_footnotes(self, translation):
+        """Put each note marker back, including the jump-back anchor.
+
+        A marker this paragraph did not create is removed. A note whose
+        marker is missing is written once at the end, so the number is not
+        lost. A note that the engine joins to the next word gets its space
+        back.
+        """
+        notes = self.footnotes or []
+        if not notes:
+            return translation
+        found = set()
+
+        def replace(match):
+            number = int(match.group(1))
+            if number in found or number >= len(notes):
+                return ''
+            found.add(number)
+            html = notes[number]
+            if translation[match.end():match.end() + 1].isalpha():
+                html += ' '
+            return html
+
+        if '〖' in translation:
+            translation = _NOTE_MARKER.sub(replace, translation)
+        missing = [
+            note for index, note in enumerate(notes) if index not in found]
+        if missing:
+            translation += ''.join(missing)
+        return translation
 
     def _textless_link_ancestor(self, node, root):
         """An ancestor link that has an address but no words of its own."""
@@ -493,18 +652,78 @@ class PageElement(Element):
         """
         nodes = [
             node for node in root.iter() if self._is_marked_run(node, root)]
+        # The node whose tail received the space, keyed by identity. A space
+        # that lived inside a nested run belongs to the run that is actually
+        # beside the next word.
+        held_before, held_after = set(), set()
         number = 1
         for node in reversed(nodes):
             if node.getparent() is None:
                 continue
-            body = ' '.join(''.join(node.itertext()).split())
+            raw = ''.join(node.itertext())
+            body = ' '.join(raw.split())
             if body == '':
                 continue
+            if raw[:1].isspace():
+                self._keep_space_before(node, held_before)
+            if raw[-1:].isspace():
+                self._keep_space_after(node, root, held_after)
             self.links[number] = self._open_tag(node)
+            if id(node) in held_before:
+                self.spaced_before.add(number)
+            if id(node) in held_after:
+                self.spaced_after.add(number)
             for child in list(node):
                 node.remove(child)
             node.text = '⟦%d⟧ %s ⟦/%d⟧' % (number, body, number)
             number += 1
+
+    def _keep_space_before(self, node, held):
+        """A space inside the run is the gap in front of it.
+
+        Collapsing the run would glue it to the previous word.
+        """
+        previous = node.getprevious()
+        if previous is not None:
+            tail = previous.tail or ''
+            if tail:
+                if tail[-1].isalpha():
+                    previous.tail = tail + ' '
+                    held.add(id(node))
+                return
+            visible = ''.join(previous.itertext())
+            if visible and visible[-1].isalpha():
+                previous.tail = (previous.tail or '') + ' '
+                held.add(id(node))
+            return
+        parent = node.getparent()
+        text = parent.text if parent is not None and parent.text else ''
+        if text and text[-1].isalpha():
+            parent.text = text + ' '
+            held.add(id(node))
+
+    def _keep_space_after(self, node, root, held):
+        """A space inside the run is the gap before the next word.
+
+        The word may be this element's tail, the next element, or an
+        ancestor's tail when the run is the last thing inside another run.
+        """
+        current = node
+        while current is not None and current is not root:
+            tail = current.tail
+            if tail:
+                if tail[0].isalpha():
+                    current.tail = ' ' + tail
+                    held.add(id(current))
+                return
+            sibling = current.getnext()
+            if sibling is not None:
+                if isinstance(getattr(sibling, 'tag', None), str) \
+                        and sibling.text and sibling.text[0].isalpha():
+                    sibling.text = ' ' + sibling.text
+                    held.add(id(current))
+                return
+            current = current.getparent()
 
     def _open_tag(self, node):
         nsmap = {}
@@ -575,6 +794,15 @@ class PageElement(Element):
                     value = value[1:]
                 if following == 'close' and value[-1:].isspace():
                     value = value[:-1]
+                # The space that separated this run from the next word was
+                # inside the tag. Put it back when the engine drops it.
+                # A prefix such as un+answerable has no such space and stays.
+                if previous == 'close' and value[:1].isalpha() \
+                        and tokens[index - 1][1] in self.spaced_after:
+                    value = ' ' + value
+                if following == 'open' and value[-1:].isalpha() \
+                        and tokens[index + 1][1] in self.spaced_before:
+                    value += ' '
                 parts.append(value)
                 continue
             if value not in valid:
@@ -664,7 +892,7 @@ class PageElement(Element):
         # the engine dropped instead of losing them silently.
         if missing:
             translation += ''.join(missing)
-        prepared = translation
+        prepared = self._restore_footnotes(translation)
         linked = self._restore_links(prepared)
         try:
             new_element, translation = self._element_from_translation(linked)

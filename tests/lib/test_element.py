@@ -12,7 +12,7 @@ from ...lib.element import (
     get_string, get_name, Extraction, ElementHandler, ElementHandlerMerge,
     Element, SrtElement, PgnElement, TocElement, PageElement, MetadataElement,
     get_srt_elements, get_pgn_elements, get_toc_elements,
-    get_metadata_elements)
+    get_metadata_elements, notes_in_place)
 from ...engines import DeeplFreeTranslate
 from ...engines.base import Base
 
@@ -602,6 +602,33 @@ class TestPageElement(unittest.TestCase):
         self.assertEqual('teşekkürler', italic.text)
         self.assertNotIn('⟦', get_string(paragraph))
 
+    def test_space_inside_the_run_stays_before_the_next_word(self):
+        xhtml, element = self._linked(
+            '<p>predecessor <em> not </em>resemble journalism.</p>')
+        self.assertEqual(
+            'predecessor ⟦1⟧ not ⟦/1⟧ resemble journalism.',
+            element.get_content())
+        element.add_translation(
+            'öncülünün ⟦1⟧ şeye ⟦/1⟧benzememesi şarttı.')
+
+        paragraph = xhtml.find('.//x:p', namespaces=ns)
+        emphasis = paragraph.find('.//x:em', namespaces=ns)
+        self.assertEqual('şeye', emphasis.text)
+        self.assertEqual(
+            'öncülünün şeye benzememesi şarttı.',
+            ''.join(paragraph.itertext()))
+        self.assertIn('</em> benzememesi', get_string(paragraph, True))
+
+    def test_prefix_without_a_space_stays_joined(self):
+        xhtml, element = self._linked('<p>That is <em>un</em>answerable.</p>')
+        self.assertEqual(
+            'That is ⟦1⟧ un ⟦/1⟧answerable.', element.get_content())
+        element.add_translation('Bu ⟦1⟧ yanıtsız ⟦/1⟧dır.')
+
+        paragraph = xhtml.find('.//x:p', namespaces=ns)
+        self.assertEqual(
+            'Bu yanıtsızdır.', ''.join(paragraph.itertext()))
+
     def test_formatting_inside_a_link(self):
         xhtml, element = self._linked(
             '<p>Please <em>share <a href="mission.html">our books</a></em>'
@@ -835,8 +862,10 @@ class TestPageElement(unittest.TestCase):
         content = element.get_content()
         # prepare_original() and add_translations() each extract the content.
         self.assertEqual(content, element.get_content())
-        self.assertEqual(2, len(element.reserve_elements))
-        element.add_translation('söyledi.{{id_00000}}{{id_00001}}')
+        self.assertEqual('dedi.〖0〗〖1〗', content)
+        self.assertEqual(2, len(element.footnotes))
+        self.assertEqual([], element.reserve_elements)
+        element.add_translation('söyledi.〖0〗〖1〗')
 
         paragraph = xhtml.find('.//x:p', namespaces=ns)
         self.assertEqual('söyledi.1213', ''.join(paragraph.itertext()))
@@ -858,6 +887,108 @@ class TestPageElement(unittest.TestCase):
         paragraph = xhtml.find('.//x:p', namespaces=ns)
         self.assertEqual('söyledi.16', ''.join(paragraph.itertext()))
         self.assertEqual(1, get_string(paragraph, True).count('>16<'))
+
+    def test_footnote_stays_where_the_marker_is(self):
+        xhtml = etree.XML(
+            '<html xmlns="http://www.w3.org/1999/xhtml"><body>'
+            '<p>supplement,<a id="r17"/>'
+            '<a href="notes.htm#fn17"><sup>17</sup></a> Wolfe. '
+            'Journalism.<a id="r18"/>'
+            '<a href="notes.htm#fn18"><sup>18</sup></a></p>'
+            '</body></html>'.encode('utf-8'))
+        element = PageElement(xhtml.find('.//x:p', namespaces=ns), 'p1')
+        element.reserve_pattern = create_xpath(('sup',))
+        element.set_placeholder(Base.placeholder)
+        element.position = 'only'
+        self.assertEqual(
+            'supplement,〖0〗 Wolfe. Journalism.〖1〗', element.get_content())
+        self.assertIn('id="r17"', element.footnotes[0])
+        self.assertIn('#fn18', element.footnotes[1])
+        element.add_translation('ek,〖0〗 Wolfe. Gazetecilik.〖1〗')
+
+        paragraph = xhtml.find('.//x:p', namespaces=ns)
+        notes = paragraph.findall('.//x:sup', namespaces=ns)
+        self.assertEqual(['17', '18'], [note.text for note in notes])
+        self.assertEqual(
+            'ek,17 Wolfe. Gazetecilik.18', ''.join(paragraph.itertext()))
+        self.assertEqual(
+            'r17', paragraph.find('.//x:a[@id="r17"]', namespaces=ns).get('id'))
+        self.assertEqual(
+            'notes.htm#fn17',
+            notes[0].getparent().get('href'))
+        self.assertNotIn('〖', get_string(paragraph))
+
+    def test_moved_footnote_marker_is_not_in_place(self):
+        self.assertFalse(notes_in_place(
+            'supplement,〖0〗 Wolfe. Journalism.〖1〗',
+            'ek Wolfe Gazetecilik.〖0〗〖1〗'))
+        self.assertTrue(notes_in_place(
+            'supplement,〖0〗 Wolfe. Journalism.〖1〗',
+            'ek,〖0〗 Wolfe. Gazetecilik.〖1〗'))
+
+    def test_unlinked_note_stays_where_it_was(self):
+        xhtml = etree.XML(
+            '<html xmlns="http://www.w3.org/1999/xhtml"><body>'
+            '<p>reportage.”<sup> 12</sup> The attraction. '
+            'narrator”;<a id="r12"/>'
+            '<a href="notes.htm#fn12"><sup>12</sup></a> McPhee.</p>'
+            '</body></html>'.encode('utf-8'))
+        element = PageElement(xhtml.find('.//x:p', namespaces=ns), 'p1')
+        element.reserve_pattern = create_xpath(('sup',))
+        element.set_placeholder(Base.placeholder)
+        element.position = 'only'
+        self.assertEqual(
+            'reportage.”〖0〗 The attraction. narrator”;〖1〗 McPhee.',
+            element.get_content())
+        self.assertEqual([], element.reserve_elements)
+        self.assertIn('> 12<', element.footnotes[0])
+        self.assertNotIn('href', element.footnotes[0])
+        self.assertIn('#fn12', element.footnotes[1])
+        element.add_translation(
+            'habercilik.”〖0〗 Çekicilik. anlatıcı”;〖1〗 McPhee.')
+
+        paragraph = xhtml.find('.//x:p', namespaces=ns)
+        self.assertEqual(
+            'habercilik.” 12 Çekicilik. anlatıcı”;12 McPhee.',
+            ''.join(paragraph.itertext()))
+        notes = paragraph.findall('.//x:sup', namespaces=ns)
+        self.assertIsNone(notes[0].getparent().get('href'))
+        self.assertEqual('notes.htm#fn12', notes[1].getparent().get('href'))
+        self.assertNotIn('> 12</sup></p>', get_string(paragraph, True))
+
+    def test_exponent_is_not_treated_as_a_footnote(self):
+        xhtml = etree.XML(
+            b'<html xmlns="http://www.w3.org/1999/xhtml"><body>'
+            b'<p>sheets of standard 8<sup>1</sup>&#x2044;2 by 11</p>'
+            b'</body></html>')
+        element = PageElement(xhtml.find('.//x:p', namespaces=ns), 'p1')
+        element.reserve_pattern = create_xpath(('sup',))
+        element.set_placeholder(Base.placeholder)
+        element.position = 'only'
+        self.assertEqual(
+            'sheets of standard 8{{id_00000}}\u20442 by 11',
+            element.get_content())
+        self.assertEqual([], element.footnotes)
+
+    def test_note_is_not_glued_to_the_next_word(self):
+        xhtml = etree.XML(
+            '<html xmlns="http://www.w3.org/1999/xhtml"><body>'
+            '<p>shows.<a id="r36"/>'
+            '<a href="notes.htm#fn36"><sup>36</sup></a>Among them.</p>'
+            '</body></html>'.encode('utf-8'))
+        element = PageElement(xhtml.find('.//x:p', namespaces=ns), 'p1')
+        element.reserve_pattern = create_xpath(('sup',))
+        element.set_placeholder(Base.placeholder)
+        element.position = 'only'
+        self.assertEqual('shows.〖0〗 Among them.', element.get_content())
+        element.add_translation('görülüyor.〖0〗Çağdaşları arasında.')
+
+        paragraph = xhtml.find('.//x:p', namespaces=ns)
+        self.assertEqual(
+            'görülüyor.36 Çağdaşları arasında.',
+            ''.join(paragraph.itertext()))
+        self.assertIn(
+            '</sup></a> Çağdaşları', get_string(paragraph, True))
 
     def test_add_translation_keeps_dropped_reserved_elements(self):
         xhtml = etree.XML(
